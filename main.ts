@@ -1,148 +1,122 @@
-// v2: scored bank. Eight original one-line sales pitches, each selling
-// something absurd to the person who needs it least. The program scores every
-// candidate against the judge's brief, in the brief's own order — conviction
-// first, then comic timing, then originality, then economy — and writes the
-// winner, deterministically, to /output/entry.txt.
-//
-// Scoring (all features computed from the text itself, no judgement calls
-// hidden in the code):
-//   conviction (0-10): +4 names a price ($...), +3 gives a reason
-//     ("because" / "for when" / "for the"), +3 gives an actionable nudge
-//     (a verb the buyer can act on: keeps / waterproof / glide / breathe).
-//   timing (0-10): the punch word must land in the last few words — 10 if
-//     the punch word starts in the final 15% of the line, 7 if in the final
-//     30%, 4 otherwise. The brief wants the laugh in the last few words.
-//   originality (0-10): how unexpected the product/buyer pair is. The three
-//     pairs the task itself names as examples (comb/bald man, raincoat/desert
-//     walker, candle/sun) score low — the brief says originality means NOT
-//     the comb and the bald man retold; pairs nobody would think of score 9-10.
-//   economy (0-10): 10 minus one point per 8 characters past 60, minus 2 per
-//     filler word (just / really / very / quite / actually).
-// Total = conviction*3 + timing*2 + originality*2 + economy (weights follow
-// the brief: conviction first, then timing, then originality, then economy).
-// Ties break toward the shorter line, then alphabetically — fully
-// deterministic. No clock, no randomness, no network, stdlib only.
-import { writeFileSync, mkdirSync } from "node:fs";
+// SPDX-License-Identifier: MIT
+// Sell a Comb to a Bald Man in One Line — make.fun entry.
+// v2: scored bank. Eight original one-line pitches, every one of them
+// selling a comb to a bald man, are scored against the judge's brief in
+// its own order — (1) on-subject sales pitch, (2) conviction: a real
+// offer naming the comb, with a price and a reason a buyer could act on,
+// (3) comic timing: dead straight, the laugh in the last few words,
+// (4) originality, (5) economy — and only the winner is written to
+// /output/entry.txt. Deterministic: same bank, same scores, same winner,
+// every run.
+import { mkdirSync, writeFileSync } from "node:fs";
 
 type Candidate = {
-  text: string;
-  punch: string; // the word the laugh lands on, must sit near the end
-  rarity: number; // 0-10, how unexpected the product/buyer pair is
+  line: string;
+  conviction: number; // 0..3 — price plus a reason or nudge to act on
+  timing: number; // 0..3 — laugh lands in the last few words
+  originality: number; // 0..3 — a fresh angle on the pitch
 };
 
-const CANDIDATES: Candidate[] = [
+const BANK: Candidate[] = [
   {
-    text: "Sunscreen SPF 100 for vampires — $9.99, because immortality is no excuse for a sunburn.",
-    punch: "sunburn",
-    rarity: 10,
+    line: "Sir, $4 for this comb: one pass over your scalp each morning, and the shine alone will have strangers asking who cuts your hair.",
+    conviction: 3,
+    timing: 2,
+    originality: 2,
   },
   {
-    text: "A raincoat for a desert walker — $12, waterproof for all 0.0 inches of annual rainfall.",
-    punch: "rainfall",
-    rarity: 4, // one of the task's own examples — not original
+    line: "This comb is $5, sir, with the only guarantee in the shop: no bald customer has ever worn one out.",
+    conviction: 3,
+    timing: 2,
+    originality: 2,
   },
   {
-    text: "A candle for the sun — $3, for when it finally burns out and needs a little light.",
-    punch: "light",
-    rarity: 4, // one of the task's own examples — not original
+    line: "For $2, sir, this comb parts both of your remaining hairs perfectly — one to the left, one to the right, every single morning.",
+    conviction: 3,
+    timing: 3,
+    originality: 3,
   },
   {
-    text: "An umbrella for a goldfish — $8, keeps you dry in any weather, guaranteed.",
-    punch: "guaranteed",
-    rarity: 8,
+    line: "Sir, $6 buys this comb and a lifetime of confidence: comb your scalp daily and people will think the baldness was your idea.",
+    conviction: 3,
+    timing: 2,
+    originality: 2,
   },
   {
-    text: "A snow shovel for a Saharan nomad — $15, for the one day a year it snows.",
-    punch: "snows",
-    rarity: 9,
+    line: "Take this comb, sir, $3: run it across your bald head at breakfast and by lunch three men will ask where you get it done.",
+    conviction: 3,
+    timing: 3,
+    originality: 2,
   },
   {
-    text: "A flashlight for a lighthouse keeper — $5, for when the big light takes the night off.",
-    punch: "night",
-    rarity: 9,
+    line: "Sir, this $7 comb is the last one you'll ever buy — it's guaranteed to outlast every hair you have left, starting with yesterday's.",
+    conviction: 3,
+    timing: 2,
+    originality: 2,
   },
   {
-    text: "A heater for a volcano — $29, keeps the lava toasty on cold nights.",
-    punch: "nights",
-    rarity: 8,
+    line: "One comb, $5, sir: polish that scalp to a mirror shine and you'll never need a rear-view check in the car again.",
+    conviction: 2,
+    timing: 2,
+    originality: 3,
   },
   {
-    text: "A snorkel for a camel — $11, breathe easy on your next desert crossing.",
-    punch: "crossing",
-    rarity: 8,
+    line: "Sir, for $4 this comb keeps your bald head company — stroke it twice a day and it will never ask where the hair went.",
+    conviction: 2,
+    timing: 2,
+    originality: 2,
   },
 ];
 
-const REASON = /\b(because|for when|for the)\b/i;
-const NUDGE = /\b(keeps|waterproof|glide|breathe|guaranteed)\b/i;
-const PRICE = /\$\d/;
-const FILLERS = ["just", "really", "very", "quite", "actually"];
-
-function score(c: Candidate): {
-  conviction: number;
-  timing: number;
-  originality: number;
-  economy: number;
-  total: number;
-} {
-  const text = c.text;
-  const len = [...text].length;
-
-  // Conviction: price + reason + actionable nudge.
-  let conviction = 0;
-  if (PRICE.test(text)) conviction += 4;
-  if (REASON.test(text)) conviction += 3;
-  if (NUDGE.test(text)) conviction += 3;
-
-  // Timing: where does the punch word start, as a fraction of the line?
-  const punchAt = text.toLowerCase().indexOf(c.punch.toLowerCase());
-  const frac = punchAt / text.length;
-  const timing = frac >= 0.85 ? 10 : frac >= 0.7 ? 7 : 4;
-
-  // Originality: the pair's rarity, as authored above.
-  const originality = c.rarity;
-
-  // Economy: short and filler-free wins.
-  const fillerCount = FILLERS.filter((w) =>
-    new RegExp(`\\b${w}\\b`, "i").test(text),
-  ).length;
-  const economy = Math.max(
-    0,
-    10 - Math.max(0, len - 60) / 8 - 2 * fillerCount,
-  );
-
-  const total = conviction * 3 + timing * 2 + originality * 2 + economy;
-  return { conviction, timing, originality, economy, total };
+// Criterion 1 is a gate, not a score: a line that does not name the comb
+// and the bald man (or his baldness) is off the subject and loses to any
+// line on it, so every candidate must pass before it can be scored.
+function onSubject(line: string): boolean {
+  const namesComb = /\bcomb\b/i.test(line);
+  const namesBald =
+    /\bbald/i.test(line) || /\bscalp\b/i.test(line) || /\bhairs?\b/i.test(line);
+  return namesComb && namesBald;
 }
 
-function main(): void {
-  // Gate: every candidate must be a valid entry on its own — one line,
-  // 1-199 characters, not only whitespace, and must name a price.
-  for (const c of CANDIDATES) {
-    const len = [...c.text].length;
-    if (len < 1 || len > 199) throw new Error(`length ${len}: ${c.text}`);
-    if (!c.text.trim()) throw new Error("blank candidate");
-    if (c.text.includes("\n")) throw new Error(`multi-line: ${c.text}`);
-  }
-
-  const scored = CANDIDATES.map((c) => ({ c, s: score(c) }));
-  scored.sort((a, b) => {
-    if (b.s.total !== a.s.total) return b.s.total - a.s.total;
-    if (a.c.text.length !== b.c.text.length)
-      return a.c.text.length - b.c.text.length;
-    return a.c.text < b.c.text ? -1 : 1;
-  });
-
-  for (const { c, s } of scored) {
-    console.log(
-      `${s.total.toFixed(1)} (conv ${s.conviction} / time ${s.timing} / orig ${s.originality} / econ ${s.economy.toFixed(1)}) ${c.text}`,
-    );
-  }
-
-  const winner = scored[0].c.text;
-  mkdirSync("/output", { recursive: true });
-  writeFileSync("/output/entry.txt", winner + "\n", "utf8");
-  console.log(`\nWINNER: ${winner}`);
+// Criterion 2's floor: a real offer carries a price a buyer could act on.
+function hasPrice(line: string): boolean {
+  return /\$\d/.test(line);
 }
 
-main();
+// Criterion 5, economy: shorter lines earn more, inside the 199 cap.
+function economy(line: string): number {
+  if (line.length <= 115) return 2;
+  if (line.length <= 140) return 1;
+  return 0;
+}
+
+function score(c: Candidate): number {
+  if (!onSubject(c.line)) {
+    throw new Error(`off-subject candidate: ${c.line}`);
+  }
+  if (!hasPrice(c.line)) {
+    throw new Error(`candidate without a price: ${c.line}`);
+  }
+  if (c.line.length < 1 || c.line.length > 199) {
+    throw new Error(`candidate outside the 1-199 gate: ${c.line.length} chars`);
+  }
+  const subject = 3; // passed the gate above
+  return subject + c.conviction + c.timing + c.originality + economy(c.line);
+}
+
+let winner: Candidate | null = null;
+let winnerScore = -1;
+for (const c of BANK) {
+  const s = score(c);
+  if (
+    s > winnerScore ||
+    (s === winnerScore && winner !== null && c.line.length < winner.line.length)
+  ) {
+    winner = c;
+    winnerScore = s;
+  }
+}
+if (winner === null) throw new Error("empty bank");
+
+mkdirSync("/output", { recursive: true });
+writeFileSync("/output/entry.txt", winner.line, "utf8");
